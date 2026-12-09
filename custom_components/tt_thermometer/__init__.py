@@ -94,6 +94,7 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
         self.hass.async_create_task(self.async_request_refresh())
 
     async def _async_update_data(self) -> Status:
+        from bleak import BleakError
         dev = self._find_device()
         if dev is None:
             raise UpdateFailed(
@@ -104,56 +105,77 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
             await close_stale_connections(dev)
         except Exception as e:  # noqa: BLE001
             _LOGGER.debug("清理陈旧连接失败（忽略）: %s", e)
-        return await self._read_once(dev)
+        try:
+            return await self._read_once(dev)
+        except BleakError as e:
+            raise UpdateFailed(f"TT BLE 通信失败: {e}") from e
 
     async def _read_once(self, dev) -> Status:
-        async with self._ble_lock:
-            client = await establish_connection(
-                BleakClientWithServiceCache, dev, self.address,
-                max_attempts=CONNECT_ATTEMPTS, timeout=CONNECT_TIMEOUT_S,
-            )
+        from bleak import BleakError
+        rssi = getattr(dev, "rssi", None)
+        _LOGGER.debug("TT 开始读取 rssi=%s", rssi)
+        last_exc: Exception | None = None
+        for attempt in range(2):
             try:
-                collected: dict[int, int] = {}
-                resp_event = asyncio.Event()
+                async with self._ble_lock:
+                    client = await establish_connection(
+                        BleakClientWithServiceCache, dev, self.address,
+                        max_attempts=CONNECT_ATTEMPTS, timeout=CONNECT_TIMEOUT_S,
+                    )
+                    try:
+                        collected: dict[int, int] = {}
+                        resp_event = asyncio.Event()
 
-                def on_notify(_sender, data):
-                    raw = bytes(data)
-                    if not verify_packet(raw):
-                        return
-                    collected.update(parse_dp(packet_payload(raw)))
-                    resp_event.set()
+                        def on_notify(_sender, data):
+                            raw = bytes(data)
+                            if not verify_packet(raw):
+                                return
+                            collected.update(parse_dp(packet_payload(raw)))
+                            resp_event.set()
 
-                await client.start_notify(NOTIFY_UUID, on_notify)
-                # 给 proxy 一点时间让 CCCD 订阅生效再写（直连 Mac 不需要，经 ESPHome 要）
-                await asyncio.sleep(0.5)
+                        await client.start_notify(NOTIFY_UUID, on_notify)
+                        # 给 proxy 一点时间让 CCCD 订阅生效再写（直连 Mac 不需要，经 ESPHome 要）
+                        await asyncio.sleep(0.5)
 
-                # 握手 cmd0（等响应）
-                await self._send_wait(client, build_cmd0(int(time.time())), resp_event, "cmd0")
-                # 握手 cmd1Verify（多片连发，最后一片后等响应）
-                cmd1_pkgs = build_cmd1_verify(DEVICE_KEY)
-                for p in cmd1_pkgs[:-1]:
-                    await client.write_gatt_char(WRITE_UUID, p, response=True)
-                    await asyncio.sleep(0.05)
-                await self._send_wait(client, cmd1_pkgs[-1], resp_event, "cmd1")
+                        # 握手 cmd0（等响应）
+                        await self._send_wait(client, build_cmd0(int(time.time())), resp_event, "cmd0")
+                        # 握手 cmd1Verify（多片连发，最后一片后等响应）
+                        cmd1_pkgs = build_cmd1_verify(DEVICE_KEY)
+                        for p in cmd1_pkgs[:-1]:
+                            await client.write_gatt_char(WRITE_UUID, p, response=True)
+                            await asyncio.sleep(0.05)
+                        await self._send_wait(client, cmd1_pkgs[-1], resp_event, "cmd1")
 
-                # 逐个 dpid 读（设备一次只回一个）
-                all_dps: dict[int, int] = {}
-                for dpid in DPIDS:
-                    collected.clear()
-                    await self._send_wait(client, build_cmd2(dpid), resp_event, f"cmd2-{dpid}")
-                    all_dps.update(collected)
+                        # 逐个 dpid 读（设备一次只回一个）
+                        all_dps: dict[int, int] = {}
+                        for dpid in DPIDS:
+                            collected.clear()
+                            await self._send_wait(client, build_cmd2(dpid), resp_event, f"cmd2-{dpid}")
+                            all_dps.update(collected)
 
-                await client.stop_notify(NOTIFY_UUID)
-                st = decode_dps(all_dps)
-                self.status = st
-                _LOGGER.debug("TT 读取完成: %s (raw dps=%s)", st, all_dps)
-                return st
-            finally:
-                try:
-                    if client.is_connected:
-                        await client.disconnect()
-                except Exception:  # noqa: BLE001
-                    pass
+                        try:
+                            await client.stop_notify(NOTIFY_UUID)
+                        except BleakError:
+                            pass
+                        st = decode_dps(all_dps)
+                        if st.temperature is not None or st.humidity is not None:
+                            self.status = st
+                            _LOGGER.debug("TT 读取成功(第%d遍): %s (raw dps=%s)", attempt + 1, st, all_dps)
+                            return st
+                        _LOGGER.debug("TT 第%d遍握手通了但没数据，重试", attempt + 1)
+                    finally:
+                        try:
+                            if client.is_connected:
+                                await client.disconnect()
+                        except BleakError:  # noqa: BLE001
+                            pass
+            except BleakError as e:
+                last_exc = e
+                _LOGGER.debug("TT 第%d遍失败: %s", attempt + 1, e)
+            await asyncio.sleep(1.5)
+        if last_exc is not None:
+            raise last_exc
+        raise UpdateFailed("TT 握手无响应（可能被手机 App 占用或超出 Proxy 范围）")
 
     async def _send_wait(self, client, pkt: bytes, event: asyncio.Event, name: str) -> bool:
         """写命令并等待任意响应（event 由 on_notify 置位，非盲 sleep）。
