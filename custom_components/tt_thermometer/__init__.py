@@ -124,6 +124,8 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
                     resp_event.set()
 
                 await client.start_notify(NOTIFY_UUID, on_notify)
+                # 给 proxy 一点时间让 CCCD 订阅生效再写（直连 Mac 不需要，经 ESPHome 要）
+                await asyncio.sleep(0.5)
 
                 # 握手 cmd0（等响应）
                 await self._send_wait(client, build_cmd0(int(time.time())), resp_event, "cmd0")
@@ -153,15 +155,29 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
                 except Exception:  # noqa: BLE001
                     pass
 
-    async def _send_wait(self, client, pkt: bytes, event: asyncio.Event, name: str):
-        """写命令并等待任意响应（event 由 on_notify 置位，非盲 sleep）。"""
+    async def _send_wait(self, client, pkt: bytes, event: asyncio.Event, name: str) -> bool:
+        """写命令并等待任意响应（event 由 on_notify 置位，非盲 sleep）。
+
+        写失败自动重试 3 次（App 同款逻辑 BLE_FAIL_REWRITE_COUNT，最多 5 次）。
+        返回是否收到应答；没收到也继续往下走由上层按空数据处理。
+        """
+        from bleak import BleakError
         event.clear()
+        for i in range(3):
+            try:
+                await client.write_gatt_char(WRITE_UUID, pkt, response=True)
+                break
+            except BleakError as e:
+                _LOGGER.debug("TT %s 写入失败(第%d次): %s", name, i + 1, e)
+                if i == 2:
+                    return False
+                await asyncio.sleep(0.3)
         try:
-            await client.write_gatt_char(WRITE_UUID, pkt, response=True)
             await asyncio.wait_for(event.wait(), NOTIFY_TIMEOUT_S)
+            return True
         except asyncio.TimeoutError:
             _LOGGER.debug("TT %s 应答超时（继续）", name)
-
+            return False
 
 async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     address = entry.data[CONF_ADDRESS]
