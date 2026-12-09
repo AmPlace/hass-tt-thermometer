@@ -180,7 +180,7 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
                         st = decode_dps(all_dps)
                         if st.temperature is not None or st.humidity is not None:
                             self.status = st
-                            _LOGGER.info("TT 读取成功(第%d遍): %s (raw dps=%s)", attempt + 1, st, all_dps)
+                            _LOGGER.info("TT 读取成功(第%d遍): %s (raw dps=%s) coord=%s listeners=%s", attempt + 1, st, all_dps, id(self), len(getattr(self, "_listeners", {}) or {}))
                             return st
                         _LOGGER.debug("TT 第%d遍握手通了但没数据，原始帧=%s", attempt + 1, [f.hex() for f in frames])
                     finally:
