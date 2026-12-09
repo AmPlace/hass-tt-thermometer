@@ -1,0 +1,43 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "TT 温湿度传感器",
+        "description": "输入温度计的 BLE 地址。需 ESPHome Bluetooth Proxy 或 HA 蓝牙适配器可见该设备。注意 TT 使用 BLE 随机地址，如连不上请从 HA 蓝牙页面读取当前广播地址。",
+        "data": {
+          "address": "BLE 地址"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "该设备已配置"
+    },
+    "error": {
+      "invalid_address": "地址格式不正确（应为 XX:XX:XX:XX:XX:XX）"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "TT 选项",
+        "description": "轮询间隔（秒）。",
+        "data": {
+          "interval": "轮询间隔(秒)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "temperature": { "name": "Temperature" },
+      "humidity": { "name": "Humidity" },
+      "battery": { "name": "Battery" }
+    },
+    "binary_sensor": {
+      "online": { "name": "Online" }
+    },
+    "button": {
+      "refresh": { "name": "Refresh Now" }
+    }
+  }
+}

@@ -1,0 +1,189 @@
+"""TT 温湿度计 HA 集成（HA First + ESPHome Bluetooth Proxy）。
+
+连接→握手(cmd0+cmd1Verify)→逐个读 dpid→解析。纯本地，无云/无 App/无 local_key。
+协议见 tt_protocol.py；真机验证见 dot devices/tt-thermometer/research/。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from datetime import timedelta, datetime
+
+from bleak_retry_connector import (
+    BleakClientWithServiceCache,
+    close_stale_connections,
+    establish_connection,
+)
+
+from homeassistant.core import HomeAssistant
+from homeassistant.const import CONF_ADDRESS
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.components.bluetooth import (
+    async_ble_device_from_address,
+    async_register_callback,
+    BluetoothScanningMode,
+    BluetoothChange,
+    BluetoothServiceInfoBleak,
+)
+
+from .const import (DOMAIN, DEFAULT_INTERVAL, ADV_TIMEOUT_S, MIN_REFRESH_GAP_S,
+                    NOTIFY_TIMEOUT_S, CONNECT_ATTEMPTS, CONNECT_TIMEOUT_S,
+                    CONF_INTERVAL, DPID_TEMP, DPID_TEMP_ALT, DPID_HUMIDITY, DPID_BATTERY,
+                    entity_unique_id)
+from .tt_protocol import (
+    WRITE_UUID, NOTIFY_UUID, build_cmd0, build_cmd1_verify, build_cmd2,
+    verify_packet, packet_payload, parse_dp, decode_dps, Status, DEVICE_KEY,
+)
+
+_LOGGER = logging.getLogger(__name__)
+DPIDS = (DPID_HUMIDITY, DPID_TEMP, DPID_TEMP_ALT, DPID_BATTERY)
+
+
+class TTCoordinator(DataUpdateCoordinator[Status]):
+    """定时+事件驱动查询温湿度。"""
+
+    def __init__(self, hass: HomeAssistant, entry, address: str, interval: int):
+        super().__init__(hass, _LOGGER, name=DOMAIN,
+                         update_interval=timedelta(seconds=interval),
+                         config_entry=entry)
+        self.address = address
+        self.status = Status()
+        self._ble_lock = asyncio.Lock()
+        self._last_seen: datetime | None = None
+        self._last_refresh_req: datetime | None = None
+
+    def _find_device(self):
+        addr = self.address
+        variants = list(dict.fromkeys([addr.upper(), addr, addr.lower()]))
+        for a in variants:
+            if dev := async_ble_device_from_address(self.hass, a, connectable=True):
+                return dev
+        for a in variants:
+            if async_ble_device_from_address(self.hass, a, connectable=False):
+                _LOGGER.warning(
+                    "TT %s 仅以非 connectable 形式可见：确认 ESPHome bluetooth_proxy 已开 active 连接", a)
+                break
+        return None
+
+    @property
+    def is_online(self) -> bool:
+        return self._last_seen is not None and \
+            (datetime.now() - self._last_seen).total_seconds() <= ADV_TIMEOUT_S
+
+    def on_advertisement(self, info: BluetoothServiceInfoBleak, change: BluetoothChange):
+        # BLE 随机地址：TT 广播名固定 "TT"，用广播地址更新（比 config 更可信）
+        if (getattr(info, "name", None) or "") == "TT" and info.address:
+            if info.address.upper() != self.address.upper():
+                _LOGGER.info("TT 广播地址变化 %s -> %s", self.address, info.address.upper())
+                self.address = info.address.upper()
+        was_offline = not self.is_online
+        self._last_seen = datetime.now()
+        if not was_offline:
+            return
+        now = datetime.now()
+        if (self._last_refresh_req is not None and
+                (now - self._last_refresh_req).total_seconds() < MIN_REFRESH_GAP_S):
+            return
+        self._last_refresh_req = now
+        self.hass.async_create_task(self.async_request_refresh())
+
+    async def _async_update_data(self) -> Status:
+        dev = self._find_device()
+        if dev is None:
+            raise UpdateFailed(
+                "TT 不可达（被手机 App 占用或超出 Proxy 范围）" if self.is_online
+                else f"蓝牙设备未发现: {self.address}")
+        self._last_seen = datetime.now()
+        try:
+            await close_stale_connections(dev)
+        except Exception as e:  # noqa: BLE001
+            _LOGGER.debug("清理陈旧连接失败（忽略）: %s", e)
+        return await self._read_once(dev)
+
+    async def _read_once(self, dev) -> Status:
+        async with self._ble_lock:
+            client = await establish_connection(
+                BleakClientWithServiceCache, dev, self.address,
+                max_attempts=CONNECT_ATTEMPTS, timeout=CONNECT_TIMEOUT_S,
+            )
+            try:
+                collected: dict[int, int] = {}
+                resp_event = asyncio.Event()
+
+                def on_notify(_sender, data):
+                    raw = bytes(data)
+                    if not verify_packet(raw):
+                        return
+                    collected.update(parse_dp(packet_payload(raw)))
+                    resp_event.set()
+
+                await client.start_notify(NOTIFY_UUID, on_notify)
+
+                # 握手 cmd0（等响应）
+                await self._send_wait(client, build_cmd0(int(time.time())), resp_event, "cmd0")
+                # 握手 cmd1Verify（11 片连发，最后一片后等响应）
+                for p in build_cmd1_verify(DEVICE_KEY)[:-1]:
+                    await client.write_gatt_char(WRITE_UUID, p, response=True)
+                    await asyncio.sleep(0.05)
+                await self._send_wait(client, build_cmd1_verify(DEVICE_KEY)[-1], resp_event, "cmd1")
+
+                # 逐个 dpid 读（设备一次只回一个）
+                all_dps: dict[int, int] = {}
+                for dpid in DPIDS:
+                    collected.clear()
+                    await self._send_wait(client, build_cmd2(dpid), resp_event, f"cmd2-{dpid}")
+                    all_dps.update(collected)
+
+                await client.stop_notify(NOTIFY_UUID)
+                st = decode_dps(all_dps)
+                self.status = st
+                _LOGGER.debug("TT 读取完成: %s (raw dps=%s)", st, all_dps)
+                return st
+            finally:
+                try:
+                    if client.is_connected:
+                        await client.disconnect()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    async def _send_wait(self, client, pkt: bytes, event: asyncio.Event, name: str):
+        """写命令并等待任意响应（event 由 on_notify 置位，非盲 sleep）。"""
+        event.clear()
+        try:
+            await client.write_gatt_char(WRITE_UUID, pkt, response=True)
+            await asyncio.wait_for(event.wait(), NOTIFY_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            _LOGGER.debug("TT %s 应答超时（继续）", name)
+
+
+async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
+    address = entry.data[CONF_ADDRESS]
+    interval = entry.options.get(CONF_INTERVAL, DEFAULT_INTERVAL)
+    coord = TTCoordinator(hass, entry, address, interval)
+
+    # 广播回调：设备出现触发刷新（ETag 去重由 HA bluetooth 层做）
+    cancel = async_register_callback(
+        hass, coord.on_advertisement,
+        {"bluetooth": BluetoothScanningMode.ACTIVE},
+    )
+    entry.async_on_unload(cancel)
+
+    await coord.async_config_entry_first_refresh()
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coord
+    await hass.config_entries.async_forward_entry_setups(
+        entry, ["sensor", "binary_sensor", "button"])
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    return True
+
+
+async def _async_update_listener(hass: HomeAssistant, entry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
+    ok = await hass.config_entries.async_unload_platforms(
+        entry, ["sensor", "binary_sensor", "button"])
+    if ok:
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+    return ok
