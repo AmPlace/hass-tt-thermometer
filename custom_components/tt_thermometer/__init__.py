@@ -142,15 +142,14 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
                         # 握手 cmd0
                         if not await self._send_wait(client, build_cmd0(int(time.time())), resp_event, "cmd0"):
                             raise BleakError("cmd0 无应答")
-                        # 握手 cmd1Verify（多片连发，最后一片后等 cmd==0x01 的应答）
+                        # 握手 cmd1Verify（多片连发；设备只在收齐整条消息后才回 cmd==0x01，
+                        # 中间片不会单独应答，所以只发不等待，最后片才等）
                         cmd1_pkgs = build_cmd1_verify(DEVICE_KEY)
-                        ok = True
-                        for p in cmd1_pkgs:
-                            if not await self._send_wait(client, p, resp_event, "cmd1片"):
-                                ok = False
-                                break
-                        if not ok:
-                            raise BleakError("cmd1 发送失败")
+                        for p in cmd1_pkgs[:-1]:
+                            if not await self._send_pkt(client, p, "cmd1片"):
+                                raise BleakError("cmd1 发送失败")
+                        if not await self._send_wait(client, cmd1_pkgs[-1], resp_event, "cmd1"):
+                            raise BleakError("cmd1 无应答")
                         ack1 = any(f[2] == 0x01 for f in frames)
                         _LOGGER.debug("TT cmd1 应答: %s", "收到" if ack1 else "未收到")
                         if not ack1:
@@ -187,23 +186,25 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
             raise last_exc
         raise UpdateFailed("TT 握手无响应（可能被手机 App 占用或超出 Proxy 范围）")
 
-    async def _send_wait(self, client, pkt: bytes, event: asyncio.Event, name: str) -> bool:
-        """写命令并等待任意响应（event 由 on_notify 置位，非盲 sleep）。
-
-        写失败自动重试 3 次（App 同款逻辑 BLE_FAIL_REWRITE_COUNT，最多 5 次）。
-        返回是否收到应答；没收到也继续往下走由上层按空数据处理。
-        """
+    async def _send_pkt(self, client, pkt: bytes, name: str) -> bool:
+        """只管写成功（带 3 次重试），不等应答。用于多片消息的中间片。"""
         from bleak import BleakError
-        event.clear()
         for i in range(3):
             try:
                 await client.write_gatt_char(WRITE_UUID, pkt, response=True)
-                break
+                return True
             except BleakError as e:
                 _LOGGER.debug("TT %s 写入失败(第%d次): %s", name, i + 1, e)
                 if i == 2:
                     return False
                 await asyncio.sleep(0.3)
+        return False
+
+    async def _send_wait(self, client, pkt: bytes, event: asyncio.Event, name: str) -> bool:
+        """写命令并等待任意响应（event 由 on_notify 置位非盲 sleep）。"""
+        event.clear()
+        if not await self._send_pkt(client, pkt, name):
+            return False
         try:
             await asyncio.wait_for(event.wait(), NOTIFY_TIMEOUT_S)
             return True
