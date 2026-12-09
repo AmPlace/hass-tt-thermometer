@@ -150,9 +150,8 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
                         # 给 proxy 一点时间让 CCCD 订阅生效再写（直连 Mac 不需要，经 ESPHome 要）
                         await asyncio.sleep(1.0)
 
-                        # 握手 cmd0
-                        if not await self._send_wait(client, build_cmd0(int(time.time())), resp_event, "cmd0"):
-                            raise BleakError("cmd0 无应答")
+                        # 握手 cmd0（可选：设备信息查询，无应答也继续 cmd1Verify）
+                        await self._send_wait(client, build_cmd0(int(time.time())), resp_event, "cmd0")
                         # 握手 cmd1Verify（多片连发；设备只在收齐整条消息后才回 cmd==0x01，
                         # 中间片不会单独应答，所以只发不等待，最后片才等）
                         cmd1_pkgs = build_cmd1_verify(DEVICE_KEY)
@@ -239,7 +238,9 @@ async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     )
     entry.async_on_unload(cancel)
 
-    await coord.async_config_entry_first_refresh()
+    # 首次刷新失败不阻断实体创建：否则 HA 反复重试 setup、每次新建 coordinator，
+    # 实体绑定的对象和成功读数的对象不是同一个 -> 日志有数据但实体永远 unknown。
+    await coord.async_refresh()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coord
     await hass.config_entries.async_forward_entry_setups(
         entry, ["sensor", "binary_sensor", "button"])
