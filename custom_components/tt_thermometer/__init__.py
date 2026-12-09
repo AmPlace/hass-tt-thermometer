@@ -201,7 +201,7 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
         from bleak import BleakError
         for i in range(3):
             try:
-                await client.write_gatt_char(WRITE_UUID, pkt, response=False)
+                await client.write_gatt_char(WRITE_UUID, pkt, response=True)
                 return True
             except BleakError as e:
                 _LOGGER.debug("TT %s 写入失败(第%d次): %s", name, i + 1, e)
