@@ -124,12 +124,14 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
                     )
                     try:
                         collected: dict[int, int] = {}
+                        frames: list[bytes] = []
                         resp_event = asyncio.Event()
 
                         def on_notify(_sender, data):
                             raw = bytes(data)
                             if not verify_packet(raw):
                                 return
+                            frames.append(raw)
                             collected.update(parse_dp(packet_payload(raw)))
                             resp_event.set()
 
@@ -137,14 +139,22 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
                         # 给 proxy 一点时间让 CCCD 订阅生效再写（直连 Mac 不需要，经 ESPHome 要）
                         await asyncio.sleep(0.5)
 
-                        # 握手 cmd0（等响应）
-                        await self._send_wait(client, build_cmd0(int(time.time())), resp_event, "cmd0")
-                        # 握手 cmd1Verify（多片连发，最后一片后等响应）
+                        # 握手 cmd0
+                        if not await self._send_wait(client, build_cmd0(int(time.time())), resp_event, "cmd0"):
+                            raise BleakError("cmd0 无应答")
+                        # 握手 cmd1Verify（多片连发，最后一片后等 cmd==0x01 的应答）
                         cmd1_pkgs = build_cmd1_verify(DEVICE_KEY)
-                        for p in cmd1_pkgs[:-1]:
-                            await client.write_gatt_char(WRITE_UUID, p, response=True)
-                            await asyncio.sleep(0.05)
-                        await self._send_wait(client, cmd1_pkgs[-1], resp_event, "cmd1")
+                        ok = True
+                        for p in cmd1_pkgs:
+                            if not await self._send_wait(client, p, resp_event, "cmd1片"):
+                                ok = False
+                                break
+                        if not ok:
+                            raise BleakError("cmd1 发送失败")
+                        ack1 = any(f[2] == 0x01 for f in frames)
+                        _LOGGER.debug("TT cmd1 应答: %s", "收到" if ack1 else "未收到")
+                        if not ack1:
+                            raise BleakError("cmd1 无应答")
 
                         # 逐个 dpid 读（设备一次只回一个）
                         all_dps: dict[int, int] = {}
@@ -160,9 +170,9 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
                         st = decode_dps(all_dps)
                         if st.temperature is not None or st.humidity is not None:
                             self.status = st
-                            _LOGGER.debug("TT 读取成功(第%d遍): %s (raw dps=%s)", attempt + 1, st, all_dps)
+                            _LOGGER.info("TT 读取成功(第%d遍): %s (raw dps=%s)", attempt + 1, st, all_dps)
                             return st
-                        _LOGGER.debug("TT 第%d遍握手通了但没数据，重试", attempt + 1)
+                        _LOGGER.debug("TT 第%d遍握手通了但没数据，原始帧=%s", attempt + 1, [f.hex() for f in frames])
                     finally:
                         try:
                             if client.is_connected:
