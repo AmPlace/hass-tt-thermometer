@@ -71,6 +71,11 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
         return self._last_seen is not None and \
             (datetime.now() - self._last_seen).total_seconds() <= ADV_TIMEOUT_S
 
+    @property
+    def device_identifiers(self) -> set[tuple[str, str]]:
+        """稳定设备标识：用 config entry id，随机 MAC 轮换也不产生孤儿设备。"""
+        return {(DOMAIN, self.config_entry.entry_id)}
+
     def on_advertisement(self, info: BluetoothServiceInfoBleak, change: BluetoothChange):
         # BLE 随机地址：TT 广播名固定 "TT"，用广播地址更新（比 config 更可信）
         if (getattr(info, "name", None) or "") == "TT" and info.address:
@@ -122,11 +127,12 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
 
                 # 握手 cmd0（等响应）
                 await self._send_wait(client, build_cmd0(int(time.time())), resp_event, "cmd0")
-                # 握手 cmd1Verify（11 片连发，最后一片后等响应）
-                for p in build_cmd1_verify(DEVICE_KEY)[:-1]:
+                # 握手 cmd1Verify（多片连发，最后一片后等响应）
+                cmd1_pkgs = build_cmd1_verify(DEVICE_KEY)
+                for p in cmd1_pkgs[:-1]:
                     await client.write_gatt_char(WRITE_UUID, p, response=True)
                     await asyncio.sleep(0.05)
-                await self._send_wait(client, build_cmd1_verify(DEVICE_KEY)[-1], resp_event, "cmd1")
+                await self._send_wait(client, cmd1_pkgs[-1], resp_event, "cmd1")
 
                 # 逐个 dpid 读（设备一次只回一个）
                 all_dps: dict[int, int] = {}
@@ -162,10 +168,14 @@ async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
     interval = entry.options.get(CONF_INTERVAL, DEFAULT_INTERVAL)
     coord = TTCoordinator(hass, entry, address, interval)
 
-    # 广播回调：设备出现触发刷新（ETag 去重由 HA bluetooth 层做）
+    # 广播回调：按广播名 TT 匹配（官方 BluetoothCallbackMatcher 的
+    # local_name 键，fnmatch 语义；TT 用随机地址，不能按地址匹配）。
+    # PASSIVE 即可收到广播；设备标识用 config entry id，保证随机地址
+    # 轮换时 HA 设备注册表不产生孤儿设备。
     cancel = async_register_callback(
         hass, coord.on_advertisement,
-        {"bluetooth": BluetoothScanningMode.ACTIVE},
+        {"local_name": "TT"},
+        BluetoothScanningMode.PASSIVE,
     )
     entry.async_on_unload(cancel)
 
@@ -185,5 +195,5 @@ async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
     ok = await hass.config_entries.async_unload_platforms(
         entry, ["sensor", "binary_sensor", "button"])
     if ok:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     return ok

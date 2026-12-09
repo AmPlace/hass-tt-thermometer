@@ -43,7 +43,7 @@ class _Base(CoordinatorEntity[TTCoordinator]):
     @property
     def device_info(self):
         return {
-            "identifiers": {(DOMAIN, self.coordinator.address)},
+            "identifiers": self.coordinator.device_identifiers,
             "name": DEFAULT_NAME,
             "manufacturer": "CozyLife",
             "model": "TT (bQ2cGF) temperature and humidity sensor",

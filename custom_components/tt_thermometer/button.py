@@ -26,7 +26,7 @@ class TTRefreshButton(ButtonEntity):
     @property
     def device_info(self):
         return {
-            "identifiers": {(DOMAIN, self._coord.address)},
+            "identifiers": self._coord.device_identifiers,
             "name": DEFAULT_NAME,
             "manufacturer": "CozyLife",
             "model": "TT (bQ2cGF)",
