@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import PERCENTAGE, UnitOfTemperature
@@ -11,6 +12,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, DEFAULT_NAME, entity_unique_id
 from . import TTCoordinator
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities: AddEntitiesCallback):
@@ -30,7 +33,15 @@ class _Base(CoordinatorEntity[TTCoordinator]):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
+        _LOGGER.warning("TT DIAG sensor %s subscribed, coord=%s listeners>=1",
+                        self._uid_key, id(self.coordinator))
         self.hass.async_create_task(self._async_write_initial_state())
+
+    def _handle_coordinator_update(self) -> None:
+        _LOGGER.warning("TT DIAG sensor %s update cb, coord=%s data=%s",
+                        self._uid_key, id(self.coordinator),
+                        getattr(self.coordinator.data, "temperature", "?"))
+        super()._handle_coordinator_update()
 
     async def _async_write_initial_state(self):
         await asyncio.sleep(0)
