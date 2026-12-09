@@ -121,7 +121,18 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
                     client = await establish_connection(
                         BleakClientWithServiceCache, dev, self.address,
                         max_attempts=CONNECT_ATTEMPTS, timeout=CONNECT_TIMEOUT_S,
+                        use_services_cache=False,
                     )
+                    try:
+                        ch_n = client.services.get_characteristic(NOTIFY_UUID)
+                        ch_w = client.services.get_characteristic(WRITE_UUID)
+                        _LOGGER.debug(
+                            "TT GATT表: notify handle=%s props=%s, write handle=%s props=%s",
+                            getattr(ch_n, "handle", None), getattr(ch_n, "properties", None),
+                            getattr(ch_w, "handle", None), getattr(ch_w, "properties", None),
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        _LOGGER.debug("TT 读GATT表失败: %s", e)
                     try:
                         collected: dict[int, int] = {}
                         frames: list[bytes] = []
@@ -137,7 +148,7 @@ class TTCoordinator(DataUpdateCoordinator[Status]):
 
                         await client.start_notify(NOTIFY_UUID, on_notify)
                         # 给 proxy 一点时间让 CCCD 订阅生效再写（直连 Mac 不需要，经 ESPHome 要）
-                        await asyncio.sleep(0.5)
+                        await asyncio.sleep(1.0)
 
                         # 握手 cmd0
                         if not await self._send_wait(client, build_cmd0(int(time.time())), resp_event, "cmd0"):
