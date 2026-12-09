@@ -55,7 +55,7 @@ class TTFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 choice = user_input[CONF_ADDRESS]
                 if choice == "__manual__":
                     return await self.async_step_manual()
-                return self._create(choice)
+                return await self._create(choice)
             return self.async_show_form(step_id="user", data_schema=schema)
 
         # 没扫到 → 直接手填
@@ -69,7 +69,7 @@ class TTFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except vol.Invalid:
                 errors[CONF_ADDRESS] = "invalid_address"
             else:
-                return self._create(addr)
+                return await self._create(addr)
         return self.async_show_form(
             step_id="manual",
             data_schema=vol.Schema({

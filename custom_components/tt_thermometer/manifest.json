@@ -1,13 +1,17 @@
 {
   "domain": "tt_thermometer",
   "name": "TT Temperature/Humidity Sensor",
-  "codeowners": ["@AmPlace"],
+  "codeowners": [
+    "@AmPlace"
+  ],
   "config_flow": true,
-  "dependencies": ["bluetooth"],
+  "dependencies": [
+    "bluetooth"
+  ],
   "documentation": "https://github.com/AmPlace/hass-tt-thermometer",
   "issue_tracker": "https://github.com/AmPlace/hass-tt-thermometer/issues",
   "integration_type": "device",
   "iot_class": "local_polling",
   "requirements": [],
-  "version": "0.1.0"
+  "version": "0.1.2"
 }
