@@ -1,7 +1,7 @@
 """TT 温湿度计在线状态。"""
 from __future__ import annotations
 
-from homeassistant.components.binary_sensor import BinarySensorDeviceClass
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -14,7 +14,7 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities: AddE
     async_add_entities([TTOnline(hass.data[DOMAIN][entry.entry_id])])
 
 
-class TTOnline(CoordinatorEntity[TTCoordinator]):
+class TTOnline(BinarySensorEntity, CoordinatorEntity[TTCoordinator]):
     _attr_has_entity_name = True
     _attr_name = "Online"
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY

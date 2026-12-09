@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import PERCENTAGE, UnitOfTemperature
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.core import HomeAssistant
@@ -20,7 +20,7 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities: AddE
     ])
 
 
-class _Base(CoordinatorEntity[TTCoordinator]):
+class _Base(SensorEntity, CoordinatorEntity[TTCoordinator]):
     _attr_has_entity_name = True
     _uid_key = "unknown"
 
