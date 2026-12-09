@@ -10,6 +10,7 @@ CONNECT_TIMEOUT_S = 20.0
 MAC_ADDRESS = "AB:74:B2:46:13:D2"   # 注意：广播用的是随机 UUID 地址，见 config_flow 说明
 
 CONF_INTERVAL = "interval"
+CONF_MANUAL = "manual"
 DPID_TEMP = 30               # 温度（开尔文偏移）
 DPID_TEMP_ALT = 8            # 备用温度
 DPID_HUMIDITY = 4

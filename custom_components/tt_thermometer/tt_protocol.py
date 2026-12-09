@@ -23,6 +23,7 @@ NOTIFY_UUID = "00002b10-0000-1000-8000-00805f9b34fb"
 # deviceKey: MD5(uid)[0:10] 每字符 %10 拼接；uid=5620550 → 7831921207（非凭据，公开派生）
 DEVICE_KEY = "7831921207"
 DATA_LEN = 17
+DEVICE_HINT_NAME = "TT"   # 广播 local_name，用于 HA 蓝牙发现筛选
 PKT_LEN = 20
 
 

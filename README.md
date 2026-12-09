@@ -14,7 +14,7 @@ Cozylife TT 温湿度计的 HA 原生集成。**纯本地 BLE**（不连原厂 A
 1. HACS → ⋮ → 自定义存储库 → 填 `https://github.com/AmPlace/hass-tt-thermometer` → 类别 Integration
 2. HACS 搜 "TT Temperature/Humidity" → 下载 → 重启 HA
 3. 设置 → 设备与服务 → 添加集成 → 搜 "TT Temperature/Humidity Sensor"
-4. 填 BLE 地址（从 HA 蓝牙页面读当前广播地址；TT 用随机地址，可能变化）
+4. **自动列出附近叫 TT 的设备，直接选一个**；若列表为空或随机地址变化导致连不上，选「手动输入地址」从 HA 蓝牙页面读当前广播地址填
 
 ## 前置条件
 - HA 蓝牙集成可用（ESPHome Bluetooth Proxy 已开 `bluetooth_proxy.active`，或 HA 主机蓝牙适配器）
